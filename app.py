@@ -14,7 +14,11 @@ st.caption("Are late-night orders making or losing money?")
 
 @st.cache_data
 def load_data():
-    return pd.read_csv("Zippto_Final_Orders.csv")
+    return pd.read_csv(
+    "Zippto_Final_Orders.csv",
+    engine="python",
+    on_bad_lines="warn"
+)
 
 df = load_data()
 
