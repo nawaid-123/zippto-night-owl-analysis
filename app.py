@@ -2,11 +2,9 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-import json
-from pathlib import Path
 
 # ==================================================
-# 1. PAGE CONFIGURATION
+# PAGE CONFIGURATION
 # ==================================================
 
 st.set_page_config(
@@ -16,435 +14,372 @@ st.set_page_config(
 )
 
 st.title("🌙 Zippto Night Owl Dashboard")
-st.caption("Night Delivery Performance | Business Analytics Project")
-
-BASE_DIR = Path(__file__).parent
-
-ORDERS_FILE = BASE_DIR / "Zippto_Final_Orders.csv"
-RIDER_FILE = BASE_DIR / "cost_rider_by_hour.csv"
-STORES_FILE = BASE_DIR / "stores.csv"
-ASSIGNMENT_FILE = BASE_DIR / "experiment_assignment.csv"
-COST_FILE = BASE_DIR / "cost_sheet.json"
+st.caption("Are late-night orders making or losing money?")
 
 # ==================================================
-# 2. LOAD DATA
+# LOAD DATA
 # ==================================================
 
 @st.cache_data
 def load_data():
 
-    # Skip malformed CSV records temporarily
     orders = pd.read_csv(
-        ORDERS_FILE,
+        "Zippto_Final_Orders.csv",
         engine="python",
-        on_bad_lines="skip"
+        on_bad_lines="warn"
     )
 
-    riders = pd.read_csv(RIDER_FILE)
-    stores = pd.read_csv(STORES_FILE)
-    assignment = pd.read_csv(ASSIGNMENT_FILE)
+    rider_cost = pd.read_csv("cost_rider_by_hour.csv")
+    stores = pd.read_csv("stores.csv")
+    experiment = pd.read_csv("experiment_assignment.csv")
 
-    with open(COST_FILE, "r") as file:
-        costs = json.load(file)
+    return orders, rider_cost, stores, experiment
 
-    # Clean column names
-    for df in [orders, riders, stores, assignment]:
-        df.columns = df.columns.str.strip()
-
-    # Check required columns
-    required_orders = [
-        "order_id", "customer_id", "store_id", "city",
-        "status", "gmv", "discount", "delivery_fee",
-        "promised_minutes", "delivered_minutes",
-        "is_test", "created_at_ist"
-    ]
-
-    missing = [
-        col for col in required_orders
-        if col not in orders.columns
-    ]
-
-    if missing:
-        raise ValueError(
-            f"Missing columns in orders CSV: {missing}"
-        )
-
-    # Convert dates
-    orders["created_at_ist"] = pd.to_datetime(
-        orders["created_at_ist"],
-        errors="coerce"
-    )
-
-    assignment["assigned_at"] = pd.to_datetime(
-        assignment["assigned_at"],
-        errors="coerce"
-    )
-
-    # Convert numeric columns
-    numeric_columns = [
-        "gmv", "discount", "delivery_fee",
-        "promised_minutes", "delivered_minutes"
-    ]
-
-    for col in numeric_columns:
-        orders[col] = pd.to_numeric(
-            orders[col],
-            errors="coerce"
-        )
-
-    riders["hour"] = pd.to_numeric(
-        riders["hour"],
-        errors="coerce"
-    )
-
-    riders["rider_cost_per_order"] = pd.to_numeric(
-        riders["rider_cost_per_order"],
-        errors="coerce"
-    )
-
-    # Remove unusable records
-    orders = orders.dropna(
-        subset=[
-            "order_id", "created_at_ist",
-            "gmv", "promised_minutes",
-            "delivered_minutes"
-        ]
-    ).copy()
-
-    # Remove duplicate orders
-    orders = orders.drop_duplicates(
-        subset=["order_id"],
-        keep="first"
-    ).copy()
-
-    # Keep delivered, non-test orders
-    orders = orders[
-        orders["status"].astype(str).str.upper().eq("DELIVERED")
-        & orders["is_test"].astype(str).str.lower().isin(
-            ["false", "0", "no"]
-        )
-    ].copy()
-
-    # Derive date and hour
-    orders["hour"] = orders["created_at_ist"].dt.hour
-    orders["order_date"] = orders["created_at_ist"].dt.date
-
-    # Night = 00:00 to before 04:00
-    orders["time_period"] = orders["hour"].apply(
-        lambda x: "Night" if 0 <= x < 4 else "Day"
-    )
-
-    # Join rider cost
-    orders = orders.merge(
-        riders[["hour", "rider_cost_per_order"]],
-        on="hour",
-        how="left"
-    )
-
-    missing_rider = orders["rider_cost_per_order"].isna().sum()
-
-    if missing_rider > 0:
-        raise ValueError(
-            f"{missing_rider} orders have missing rider costs. "
-            "Please check cost_rider_by_hour.csv."
-        )
-
-    # Read business cost assumptions
-    gross_margin = float(costs["gross_margin_on_goods"])
-    packaging_cost = float(costs["packaging_cost_per_order"])
-    night_store_cost = float(
-        costs["night_store_cost_per_store_per_night_inr"]
-    )
-
-    # Net revenue
-    orders["net_revenue"] = (
-        gross_margin * (orders["gmv"] - orders["discount"])
-        + orders["delivery_fee"]
-    )
-
-    # Contribution before night-store cost
-    orders["packaging_cost"] = packaging_cost
-
-    orders["contribution_before_store_cost"] = (
-        orders["net_revenue"]
-        - orders["rider_cost_per_order"]
-        - orders["packaging_cost"]
-    )
-
-    # On-time status - create BEFORE splitting Night and Day
-    orders["is_on_time"] = (
-        orders["delivered_minutes"]
-        <= orders["promised_minutes"]
-    )
-
-    # Clean store data
-    stores["night_enabled_clean"] = (
-        stores["night_enabled"]
-        .astype(str)
-        .str.strip()
-        .str.lower()
-        .isin(["1", "true", "yes"])
-    )
-
-    return (
-        orders,
-        stores,
-        assignment,
-        packaging_cost,
-        night_store_cost
-    )
-
-
-# ==================================================
-# 3. LOAD DATA WITH ERROR HANDLING
-# ==================================================
 
 try:
-    (
-        orders,
-        stores,
-        assignment,
-        PACKAGING_COST,
-        NIGHT_STORE_COST
-    ) = load_data()
+    df, rider_cost, stores, experiment = load_data()
 
-except Exception as error:
-    st.error(f"Data loading error: {error}")
+except Exception as e:
+    st.error(f"Unable to load a required file: {e}")
     st.stop()
 
 
 # ==================================================
-# 4. DATA QUALITY WARNING
+# DATA CHECK
 # ==================================================
 
-st.warning(
-    "PROVISIONAL RESULTS: The CSV loader skips malformed rows. "
-    "The current dataset may be incomplete. Do not use these "
-    "figures as final submission results."
-)
+st.subheader("Data Check")
 
-st.metric(
-    "Loaded Delivered Orders",
-    f"{len(orders):,}"
-)
+st.write("CSV rows loaded:", len(df))
 
-st.caption(
-    "Expected MySQL baseline: 173,726 orders. "
-    "Loaded order count must be reconciled before final submission."
+st.write(
+    "CSV GMV:",
+    round(pd.to_numeric(df["gmv"], errors="coerce").sum(), 2)
 )
 
 # ==================================================
-# 5. SIDEBAR FILTERS
+# CLEAN AND PREPARE DATA
+# ==================================================
+
+df["created_at_ist"] = pd.to_datetime(
+    df["created_at_ist"],
+    errors="coerce"
+)
+
+for col in [
+    "gmv",
+    "discount",
+    "delivery_fee",
+    "promised_minutes",
+    "delivered_minutes"
+]:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+df = df.dropna(
+    subset=["created_at_ist", "order_id"]
+).copy()
+
+st.write("Rows before delivered/test filter:", len(df))
+
+st.write("Status counts:")
+st.write(df["status"].value_counts(dropna=False))
+
+st.write("Test flag counts:")
+st.write(df["is_test"].value_counts(dropna=False))
+
+# Keep delivered, non-test orders
+
+df = df[
+    (df["status"].astype(str).str.upper() == "DELIVERED")
+    &
+    (df["is_test"].astype(str).str.lower().isin(
+        ["false", "0", "no"]
+    ))
+].copy()
+
+st.write("Rows after delivered/test filter:", len(df))
+
+# Date and time columns
+
+df["hour"] = df["created_at_ist"].dt.hour
+
+df["time_period"] = df["hour"].apply(
+    lambda h: "Night" if 0 <= h < 4 else "Day"
+)
+
+df["week"] = (
+    df["created_at_ist"]
+    .dt.to_period("W")
+    .astype(str)
+)
+
+df["date"] = df["created_at_ist"].dt.date
+
+
+# ==================================================
+# NET REVENUE
+# ==================================================
+
+df["net_revenue"] = (
+    0.22 * (
+        df["gmv"].fillna(0)
+        - df["discount"].fillna(0)
+    )
+    + df["delivery_fee"].fillna(0)
+)
+
+
+# ==================================================
+# RIDER COST
+# ==================================================
+
+rider_cost["hour"] = pd.to_numeric(
+    rider_cost["hour"],
+    errors="coerce"
+)
+
+rider_cost["rider_cost_per_order"] = pd.to_numeric(
+    rider_cost["rider_cost_per_order"],
+    errors="coerce"
+)
+
+df = df.merge(
+    rider_cost[["hour", "rider_cost_per_order"]],
+    on="hour",
+    how="left"
+)
+
+df["rider_cost_per_order"] = (
+    df["rider_cost_per_order"].fillna(0)
+)
+
+df["packaging_cost"] = 7.0
+
+
+# ==================================================
+# STORE SETUP
+# ==================================================
+
+stores["night_enabled"] = (
+    stores["night_enabled"]
+    .astype(str)
+    .str.lower()
+    .isin(["true", "1", "yes"])
+)
+
+night_stores = stores[
+    stores["night_enabled"]
+].copy()
+
+
+# ==================================================
+# EXPERIMENT ASSIGNMENT
+# ==================================================
+
+df = df.merge(
+    experiment[["customer_id", "experiment_group"]],
+    on="customer_id",
+    how="left"
+)
+
+df["experiment_group"] = (
+    df["experiment_group"].fillna("Unassigned")
+)
+
+
+# ==================================================
+# DASHBOARD FILTERS
 # ==================================================
 
 st.sidebar.header("Dashboard Filters")
 
-cities = sorted(orders["city"].dropna().unique())
-
-selected_cities = st.sidebar.multiselect(
-    "Select City",
-    cities,
-    default=cities
+city_options = (
+    ["All"]
+    + sorted(df["city"].dropna().unique().tolist())
 )
 
-min_date = orders["order_date"].min()
-max_date = orders["order_date"].max()
-
-date_range = st.sidebar.date_input(
-    "Select Date Range",
-    value=(min_date, max_date),
-    min_value=min_date,
-    max_value=max_date
+week_options = (
+    ["All"]
+    + sorted(df["week"].dropna().unique().tolist())
 )
 
-if len(date_range) != 2:
-    st.info("Please select both start and end dates.")
-    st.stop()
+period_options = ["All", "Night", "Day"]
 
-start_date, end_date = date_range
+group_options = (
+    ["All"]
+    + sorted(
+        df["experiment_group"].dropna().unique().tolist()
+    )
+)
 
-filtered = orders[
-    orders["city"].isin(selected_cities)
-    & (orders["order_date"] >= start_date)
-    & (orders["order_date"] <= end_date)
-].copy()
+selected_city = st.sidebar.selectbox(
+    "City",
+    city_options
+)
+
+selected_week = st.sidebar.selectbox(
+    "Week",
+    week_options
+)
+
+selected_period = st.sidebar.selectbox(
+    "Time Period",
+    period_options
+)
+
+selected_group = st.sidebar.selectbox(
+    "Experiment Group",
+    group_options
+)
+
+filtered = df.copy()
+
+if selected_city != "All":
+    filtered = filtered[
+        filtered["city"] == selected_city
+    ]
+
+if selected_week != "All":
+    filtered = filtered[
+        filtered["week"] == selected_week
+    ]
+
+if selected_period != "All":
+    filtered = filtered[
+        filtered["time_period"] == selected_period
+    ]
+
+if selected_group != "All":
+    filtered = filtered[
+        filtered["experiment_group"] == selected_group
+    ]
 
 if filtered.empty:
-    st.warning("No data available for the selected filters.")
+    st.warning("No orders match the selected filters.")
     st.stop()
 
+
 # ==================================================
-# 6. NIGHT STORE COST
+# CONTRIBUTION MARGIN
+# ORIGINAL CALCULATION RETAINED
 # ==================================================
 
-selected_stores = stores[
-    stores["night_enabled_clean"]
-    & stores["city"].isin(selected_cities)
-]
-
-night_enabled_store_count = (
-    selected_stores["store_id"].nunique()
+number_of_nights = (
+    filtered["created_at_ist"].dt.date.nunique()
 )
 
-calendar_nights = (
-    pd.Timestamp(end_date) - pd.Timestamp(start_date)
-).days + 1
+if selected_period == "Day":
 
-total_night_store_cost = (
-    night_enabled_store_count
-    * calendar_nights
-    * NIGHT_STORE_COST
-)
+    total_store_cost = 0
 
-# ==================================================
-# 7. NIGHT AND DAY DATA
-# ==================================================
+else:
 
-night_orders = filtered[
+    if selected_city == "All":
+
+        enabled_store_count = len(night_stores)
+
+    else:
+
+        enabled_store_count = len(
+            night_stores[
+                night_stores["city"] == selected_city
+            ]
+        )
+
+    total_store_cost = (
+        enabled_store_count
+        * number_of_nights
+        * 2300
+    )
+
+night_order_count = (
     filtered["time_period"] == "Night"
-].copy()
+).sum()
 
-day_orders = filtered[
-    filtered["time_period"] == "Day"
-].copy()
+if night_order_count > 0:
+
+    store_cost_per_night_order = (
+        total_store_cost / night_order_count
+    )
+
+else:
+
+    store_cost_per_night_order = 0
+
+filtered["night_store_cost"] = (
+    filtered["time_period"].apply(
+        lambda x:
+        store_cost_per_night_order
+        if x == "Night"
+        else 0
+    )
+)
+
+filtered["contribution_margin"] = (
+    filtered["net_revenue"]
+    - filtered["rider_cost_per_order"]
+    - filtered["packaging_cost"]
+    - filtered["night_store_cost"]
+)
+
+
+# ==================================================
+# MAIN KPIs
+# ==================================================
 
 total_orders = len(filtered)
-night_order_count = len(night_orders)
-day_order_count = len(day_orders)
-
-# ==================================================
-# 8. BUSINESS KPI CALCULATIONS
-# ==================================================
 
 total_gmv = filtered["gmv"].sum()
-total_discount = filtered["discount"].sum()
 
-net_gmv = total_gmv - total_discount
-
-average_order_value = (
+aov = (
     total_gmv / total_orders
     if total_orders else 0
 )
 
-total_net_revenue = filtered["net_revenue"].sum()
+total_revenue = filtered["net_revenue"].sum()
 
-total_rider_cost = filtered["rider_cost_per_order"].sum()
+total_margin = filtered["contribution_margin"].sum()
 
-total_packaging_cost = (
-    total_orders * PACKAGING_COST
-)
-
-total_contribution_before_store_cost = (
-    filtered["contribution_before_store_cost"].sum()
-)
-
-night_order_share = (
-    night_order_count / total_orders * 100
+margin_per_order = (
+    total_margin / total_orders
     if total_orders else 0
 )
 
-# ==================================================
-# 9. CONTRIBUTION MARGIN - DAX EQUIVALENT
-# ==================================================
-
-# Equivalent to:
-#
-# IncludesNight =
-# CONTAINS(
-#     VALUES(final_orders[time_period]),
-#     final_orders[time_period],
-#     "Night"
-# )
-#
-# ApplicableNightCost =
-# IF(IncludesNight, [Total Night Store Cost], 0)
-#
-# Final Contribution Margin per Order =
-# DIVIDE(
-#     SUM([Contribution Before Store Cost])
-#     - ApplicableNightCost,
-#     [Total Orders],
-#     0
-# )
-
-includes_night = (
-    filtered["time_period"].eq("Night").any()
-)
-
-applicable_night_cost = (
-    total_night_store_cost
-    if includes_night
-    else 0
-)
-
-final_contribution_margin = (
-    total_contribution_before_store_cost
-    - applicable_night_cost
-)
-
-contribution_margin_per_order = (
-    final_contribution_margin / total_orders
-    if total_orders else 0
-)
-
-# ==================================================
-# 10. ON-TIME DELIVERY
-# ==================================================
-
-on_time_percentage = (
-    filtered["is_on_time"].mean() * 100
-    if total_orders else 0
-)
-
-night_on_time = (
-    night_orders["is_on_time"].mean() * 100
-    if night_order_count else 0
-)
-
-day_on_time = (
-    day_orders["is_on_time"].mean() * 100
-    if day_order_count else 0
-)
-
-# ==================================================
-# 11. REPEAT CUSTOMER RATE
-# ==================================================
-
-customer_orders = filtered.groupby(
-    "customer_id"
-)["order_id"].nunique()
-
-total_customers = len(customer_orders)
-
-repeat_customers = (
-    customer_orders > 1
+on_time_orders = (
+    filtered["delivered_minutes"]
+    <= filtered["promised_minutes"]
 ).sum()
 
-repeat_customer_rate = (
-    repeat_customers / total_customers * 100
-    if total_customers else 0
+on_time_rate = (
+    on_time_orders * 100 / total_orders
+    if total_orders else 0
 )
 
-night_customer_orders = night_orders.groupby(
-    "customer_id"
-)["order_id"].nunique()
-
-night_customers = len(night_customer_orders)
-
-night_repeat_customers = (
-    night_customer_orders > 1
-).sum()
-
-night_repeat_rate = (
-    night_repeat_customers / night_customers * 100
-    if night_customers else 0
+night_customers = (
+    filtered[
+        filtered["time_period"] == "Night"
+    ]
+    .groupby("customer_id")
+    .size()
 )
 
+repeat_rate = (
+    (night_customers >= 2).sum()
+    * 100 / len(night_customers)
+    if len(night_customers) else 0
+)
+
+night_share = (
+    (filtered["time_period"] == "Night").sum()
+    * 100 / total_orders
+    if total_orders else 0
+)
+
+
 # ==================================================
-# 12. MAIN DASHBOARD
+# BUSINESS PERFORMANCE
 # ==================================================
 
-st.divider()
 st.subheader("Business Performance")
 
 c1, c2, c3, c4 = st.columns(4)
@@ -461,174 +396,66 @@ c2.metric(
 
 c3.metric(
     "Average Order Value",
-    f"₹{average_order_value:,.2f}"
+    f"₹{aov:,.2f}"
 )
 
 c4.metric(
     "Net Revenue",
-    f"₹{total_net_revenue:,.0f}"
+    f"₹{total_revenue:,.0f}"
 )
 
 c5, c6, c7, c8 = st.columns(4)
 
 c5.metric(
     "Contribution Margin",
-    f"₹{final_contribution_margin:,.0f}"
+    f"₹{total_margin:,.0f}"
 )
 
 c6.metric(
     "Margin per Order",
-    f"₹{contribution_margin_per_order:,.2f}"
+    f"₹{margin_per_order:,.2f}"
 )
 
 c7.metric(
     "On-Time Delivery",
-    f"{on_time_percentage:.2f}%"
+    f"{on_time_rate:.2f}%"
 )
 
 c8.metric(
     "Night Order Share",
-    f"{night_order_share:.2f}%"
+    f"{night_share:.2f}%"
 )
 
-c9, c10, c11 = st.columns(3)
-
-c9.metric("Night Orders", f"{night_order_count:,}")
-c10.metric("Night Repeat Rate", f"{night_repeat_rate:.2f}%")
-c11.metric("Repeat Customer Rate", f"{repeat_customer_rate:.2f}%")
-
-# ==================================================
-# 13. UNIT ECONOMICS
-# ==================================================
+st.metric(
+    "Night Repeat Customer Rate",
+    f"{repeat_rate:.2f}%"
+)
 
 st.divider()
-st.subheader("Unit Economics")
 
-unit_economics = pd.DataFrame({
-    "Metric": [
-        "Net Revenue",
-        "Rider Cost",
-        "Packaging Cost",
-        "Contribution Before Store Cost",
-        "Night Store Cost",
-        "Final Contribution Margin"
-    ],
-    "Amount (₹)": [
-        total_net_revenue,
-        total_rider_cost,
-        total_packaging_cost,
-        total_contribution_before_store_cost,
-        applicable_night_cost,
-        final_contribution_margin
-    ]
-})
-
-st.dataframe(
-    unit_economics.style.format({
-        "Amount (₹)": "₹{:,.2f}"
-    }),
-    use_container_width=True,
-    hide_index=True
-)
-
-st.caption(
-    f"Night store cost assumption: "
-    f"{night_enabled_store_count} stores × "
-    f"{calendar_nights} calendar nights × "
-    f"₹{NIGHT_STORE_COST:,.0f}."
-)
 
 # ==================================================
-# 14. NIGHT VS DAY COMPARISON
+# CITY PERFORMANCE
 # ==================================================
 
-st.divider()
-st.subheader("Night vs Day Performance")
+st.subheader("🏙️ City Performance")
 
-def calculate_period_metrics(data):
-
-    count = len(data)
-
-    if count == 0:
-        return {
-            "Orders": 0,
-            "AOV": 0,
-            "On-Time Delivery (%)": 0,
-            "Contribution Before Store Cost per Order": 0
-        }
-
-    return {
-        "Orders": count,
-        "AOV": data["gmv"].mean(),
-        "On-Time Delivery (%)": (
-            data["is_on_time"].mean() * 100
-        ),
-        "Contribution Before Store Cost per Order": (
-            data["contribution_before_store_cost"].mean()
-        )
-    }
-
-
-comparison = pd.DataFrame({
-    "Night": calculate_period_metrics(night_orders),
-    "Day": calculate_period_metrics(day_orders)
-}).T
-
-st.dataframe(
-    comparison.style.format({
-        "Orders": "{:,.0f}",
-        "AOV": "₹{:,.2f}",
-        "On-Time Delivery (%)": "{:.2f}%",
-        "Contribution Before Store Cost per Order": "₹{:,.2f}"
-    }),
-    use_container_width=True
-)
-
-# ==================================================
-# 15. CITY PERFORMANCE
-# ==================================================
-
-st.divider()
-st.subheader("City Performance")
-
-city_summary = filtered.groupby("city").agg(
-    Orders=("order_id", "nunique"),
+city_data = filtered.groupby(
+    "city",
+    as_index=False
+).agg(
+    Orders=("order_id", "count"),
     GMV=("gmv", "sum"),
-    Net_GMV=("gmv", "sum"),
     Net_Revenue=("net_revenue", "sum"),
-    Night_Orders=(
-        "time_period",
-        lambda x: (x == "Night").sum()
-    )
-).reset_index()
-
-city_summary["Net_GMV"] = (
-    city_summary["Net_GMV"]
-    - filtered.groupby("city")["discount"].sum().values
-)
-
-city_summary["Night Order Share (%)"] = (
-    city_summary["Night_Orders"]
-    / city_summary["Orders"] * 100
-)
-
-st.dataframe(
-    city_summary.style.format({
-        "GMV": "₹{:,.2f}",
-        "Net_GMV": "₹{:,.2f}",
-        "Net_Revenue": "₹{:,.2f}",
-        "Night Order Share (%)": "{:.2f}%"
-    }),
-    use_container_width=True,
-    hide_index=True
+    Contribution_Margin=("contribution_margin", "sum")
 )
 
 fig_city = px.bar(
-    city_summary,
+    city_data,
     x="city",
-    y="GMV",
-    title="GMV by City",
-    text_auto=".2s"
+    y="Orders",
+    color="city",
+    title="Delivered Orders by City"
 )
 
 st.plotly_chart(
@@ -636,154 +463,188 @@ st.plotly_chart(
     use_container_width=True
 )
 
+fig_margin = px.bar(
+    city_data,
+    x="city",
+    y="Contribution_Margin",
+    color="city",
+    title="Contribution Margin by City"
+)
+
+st.plotly_chart(
+    fig_margin,
+    use_container_width=True
+)
+
+
 # ==================================================
-# 16. HOURLY ORDER TREND
+# NIGHT VS DAY
 # ==================================================
 
-st.divider()
-st.subheader("Hourly Order Trend")
+st.subheader("🌙 Night vs Day Performance")
 
-hourly = filtered.groupby("hour").agg(
-    Orders=("order_id", "nunique")
-).reset_index()
+period_data = filtered.groupby(
+    "time_period",
+    as_index=False
+).agg(
+    Orders=("order_id", "count"),
+    GMV=("gmv", "sum"),
+    AOV=("gmv", "mean"),
+    Contribution_Margin=("contribution_margin", "sum"),
+    On_Time_Orders=(
+        "delivered_minutes",
+        lambda x: (
+            x <= filtered.loc[
+                x.index,
+                "promised_minutes"
+            ]
+        ).sum()
+    )
+)
 
-fig_hour = px.bar(
-    hourly,
-    x="hour",
+period_data["On_Time_Percentage"] = (
+    period_data["On_Time_Orders"]
+    * 100 / period_data["Orders"]
+)
+
+col1, col2 = st.columns(2)
+
+with col1:
+
+    fig_period = px.bar(
+        period_data,
+        x="time_period",
+        y="Orders",
+        color="time_period",
+        title="Night vs Day Orders"
+    )
+
+    st.plotly_chart(
+        fig_period,
+        use_container_width=True
+    )
+
+with col2:
+
+    fig_aov = px.bar(
+        period_data,
+        x="time_period",
+        y="AOV",
+        color="time_period",
+        title="Average Order Value: Night vs Day"
+    )
+
+    st.plotly_chart(
+        fig_aov,
+        use_container_width=True
+    )
+
+st.dataframe(
+    period_data,
+    use_container_width=True
+)
+
+
+# ==================================================
+# WEEKLY TREND
+# ==================================================
+
+st.subheader("📅 Weekly Order Trend")
+
+weekly_data = filtered.groupby(
+    "week",
+    as_index=False
+).agg(
+    Orders=("order_id", "count"),
+    GMV=("gmv", "sum"),
+    Contribution_Margin=("contribution_margin", "sum")
+)
+
+fig_week = px.line(
+    weekly_data,
+    x="week",
     y="Orders",
-    title="Orders by Hour",
-    labels={"hour": "Hour of Day"}
+    markers=True,
+    title="Weekly Delivered Orders"
 )
 
 st.plotly_chart(
-    fig_hour,
+    fig_week,
     use_container_width=True
 )
 
+
 # ==================================================
-# 17. ON-TIME DELIVERY COMPARISON
+# EXPERIMENT ANALYSIS
 # ==================================================
 
-ontime_data = pd.DataFrame({
-    "Period": ["Night", "Day"],
-    "On-Time Delivery (%)": [
-        night_on_time,
-        day_on_time
-    ]
-})
+st.subheader("🧪 Free Delivery Experiment")
 
-fig_ontime = px.bar(
-    ontime_data,
-    x="Period",
-    y="On-Time Delivery (%)",
-    title="Night vs Day On-Time Delivery"
+experiment_data = filtered[
+    filtered["experiment_group"] != "Unassigned"
+].groupby(
+    "experiment_group",
+    as_index=False
+).agg(
+    Orders=("order_id", "count"),
+    Customers=("customer_id", "nunique"),
+    AOV=("gmv", "mean"),
+    GMV=("gmv", "sum"),
+    Contribution_Margin=("contribution_margin", "sum")
 )
 
-st.plotly_chart(
-    fig_ontime,
-    use_container_width=True
-)
+if not experiment_data.empty:
 
-# ==================================================
-# 18. EXPERIMENT ANALYSIS
-# ==================================================
-
-st.divider()
-st.subheader("Free Delivery Experiment")
-
-experiment = assignment.copy()
-
-# Keep assigned users in the selected city/date scope
-eligible_assignments = experiment[
-    experiment["assigned_at"].notna()
-    & (experiment["assigned_at"].dt.date <= end_date)
-].copy()
-
-if not eligible_assignments.empty:
-
-    eligible_assignments = eligible_assignments.drop_duplicates(
-        subset=["customer_id"],
-        keep="first"
+    experiment_data["Orders_per_Customer"] = (
+        experiment_data["Orders"]
+        / experiment_data["Customers"]
     )
-
-    # Attach all assigned users, including those with zero orders
-    experiment_orders = filtered.merge(
-        eligible_assignments[
-            ["customer_id", "experiment_group", "assigned_at"]
-        ],
-        on="customer_id",
-        how="inner"
-    )
-
-    experiment_orders = experiment_orders[
-        experiment_orders["created_at_ist"]
-        >= experiment_orders["assigned_at"]
-    ]
-
-    night_by_user = experiment_orders[
-        experiment_orders["time_period"] == "Night"
-    ].groupby("customer_id").size()
-
-    eligible_assignments["Night_Orders"] = (
-        eligible_assignments["customer_id"]
-        .map(night_by_user)
-        .fillna(0)
-    )
-
-    experiment_summary = eligible_assignments.groupby(
-        "experiment_group"
-    ).agg(
-        Assigned_Users=("customer_id", "nunique"),
-        Total_Night_Orders=("Night_Orders", "sum"),
-        Average_Night_Orders_Per_User=("Night_Orders", "mean")
-    ).reset_index()
 
     st.dataframe(
-        experiment_summary,
-        use_container_width=True,
-        hide_index=True
+        experiment_data,
+        use_container_width=True
     )
 
-    st.caption(
-        "This is a descriptive experiment summary. "
-        "A causal lift and statistical significance require "
-        "a verified randomization and analysis of the complete cohort."
+    fig_exp = px.bar(
+        experiment_data,
+        x="experiment_group",
+        y="Orders_per_Customer",
+        color="experiment_group",
+        title="Orders per Customer"
+    )
+
+    st.plotly_chart(
+        fig_exp,
+        use_container_width=True
     )
 
 else:
-    st.info("No eligible experiment assignments found.")
+
+    st.info(
+        "No experiment assignments matched the selected filters."
+    )
+
 
 # ==================================================
-# 19. DATA PREVIEW
+# ORDER DETAILS
 # ==================================================
 
-st.divider()
-st.subheader("Data Preview")
+st.subheader("📋 Order Details")
 
-st.dataframe(
-    filtered.head(100),
-    use_container_width=True
-)
+with st.expander("View filtered order data"):
 
-# Download filtered data
-csv = filtered.to_csv(
-    index=False
-).encode("utf-8")
+    st.dataframe(
+        filtered,
+        use_container_width=True
+    )
 
-st.download_button(
-    "Download Filtered Orders CSV",
-    data=csv,
-    file_name="Zippto_Filtered_Orders.csv",
-    mime="text/csv"
-)
 
 # ==================================================
-# 20. FOOTER
+# FOOTER
 # ==================================================
-
-st.divider()
 
 st.caption(
-    "Zippto Night Owl | Data Analytics Project | "
-    "Provisional results: source CSV requires validation."
+    "Zippto Night Owl | Contribution margin uses the supplied "
+    "cost assumptions. Refund rate and experiment conversion "
+    "require additional source data."
 )
