@@ -47,7 +47,7 @@ for col in ["gmv", "discount", "delivery_fee",
     df[col] = pd.to_numeric(df[col], errors="coerce")
 
 df = df.dropna(subset=["created_at_ist", "order_id"])
-df = df.drop_duplicates(subset=["order_id"])
+
 
 # Keep delivered, non-test orders
 df = df[
