@@ -18,10 +18,13 @@ st.caption("Are late-night orders making or losing money?")
 @st.cache_data
 def load_data():
     orders = pd.read_csv(
-        "Zippto_Final_Orders.csv",
-        engine="python",
-        on_bad_lines="warn"
-    )
+    "Zippto_Final_Orders.csv",
+    engine="python",
+    on_bad_lines="warn"
+)
+
+st.write("CSV rows loaded:", len(orders))
+st.write("CSV GMV:", orders["gmv"].sum())
     rider_cost = pd.read_csv("cost_rider_by_hour.csv")
     stores = pd.read_csv("stores.csv")
     experiment = pd.read_csv("experiment_assignment.csv")
