@@ -30,20 +30,11 @@ NIGHT_STORE_COST_PER_STORE = 2300.0
 def load_data():
 
     # Load orders from ZIP file
-    with zipfile.ZipFile("Zippto_Final_Orders.zip", "r") as z:
-
-        csv_files = [
-            name for name in z.namelist()
-            if name.lower().endswith(".csv")
-        ]
-
-        if not csv_files:
-            raise ValueError(
-                "No CSV file found inside Zippto_Final_Orders.zip"
-            )
-
-        with z.open(csv_files[0]) as file:
-            orders = pd.read_csv(file)
+    orders = pd.read_csv(
+    "Zippto_Final_Orders.csv",
+    engine="python",
+    on_bad_lines="error"
+)
 
     # Load supporting files
     rider_cost = pd.read_csv("cost_rider_by_hour.csv")
