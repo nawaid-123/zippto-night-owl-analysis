@@ -50,10 +50,23 @@ df = df.dropna(subset=["created_at_ist", "order_id"])
 
 
 # Keep delivered, non-test orders
+# TEMPORARY DATA CHECK
+st.subheader("Data Check")
+
+st.write("Rows before delivered/test filter:", len(df))
+st.write("Status counts:")
+st.write(df["status"].value_counts(dropna=False))
+
+st.write("Test flag counts:")
+st.write(df["is_test"].value_counts(dropna=False))
+
+# Keep delivered, non-test orders
 df = df[
     (df["status"].astype(str).str.upper() == "DELIVERED")
     & (df["is_test"].astype(str).str.lower().isin(["false", "0", "no"]))
 ].copy()
+
+st.write("Rows after delivered/test filter:", len(df))
 
 df["hour"] = df["created_at_ist"].dt.hour
 df["time_period"] = df["hour"].apply(
