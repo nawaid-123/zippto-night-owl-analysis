@@ -24,7 +24,11 @@ def load_data():
 
     with zipfile.ZipFile("Zippto_Final_Orders.zip", "r") as z:
         with z.open("Zippto_Final_Orders.csv") as f:
-            orders = pd.read_csv(f)
+            orders = pd.read_csv(
+    f,
+    engine="python",
+    on_bad_lines="warn"
+)
 
     rider_cost = pd.read_csv("cost_rider_by_hour.csv")
     stores = pd.read_csv("stores.csv")
