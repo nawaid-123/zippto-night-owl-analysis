@@ -17,24 +17,13 @@ st.caption("Are late-night orders making or losing money?")
 # LOAD DATA
 # -----------------------------
 
+
 @st.cache_data
 def load_data():
 
-    # Read orders CSV from inside ZIP
-    import zipfile
-import pandas as pd
-
-with zipfile.ZipFile("Zippto.zip", "r") as z:
-    with z.open("Zippto_Final_Orders.csv") as file:
-        orders = pd.read_csv(file)
-
-        if csv_name not in z.namelist():
-            raise FileNotFoundError(
-                f"{csv_name} not found inside Zippto.zip. "
-                f"Files available: {z.namelist()}"
-            )
-
-        with z.open(csv_name) as f:
+    # Read orders CSV from ZIP
+    with zipfile.ZipFile("Zippto.zip", "r") as z:
+        with z.open("Zippto_Final_Orders.csv") as f:
             orders = pd.read_csv(f)
 
     rider_cost = pd.read_csv("cost_rider_by_hour.csv")
