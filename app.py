@@ -21,8 +21,12 @@ st.caption("Are late-night orders making or losing money?")
 def load_data():
 
     # Read orders CSV from inside ZIP
-    with zipfile.ZipFile("Zippto.zip", "r") as z:
-        csv_name = "Zippto_Final_Orders.csv"
+    import zipfile
+import pandas as pd
+
+with zipfile.ZipFile("Zippto.zip", "r") as z:
+    with z.open("Zippto_Final_Orders.csv") as file:
+        orders = pd.read_csv(file)
 
         if csv_name not in z.namelist():
             raise FileNotFoundError(
