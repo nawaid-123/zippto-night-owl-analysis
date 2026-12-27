@@ -1,21 +1,24 @@
-import streamlit as st
 import pandas as pd
-from sqlalchemy import create_engine
-from urllib.parse import quote_plus
+import streamlit as st
 
-@st.cache_resource
-def get_engine():
-    db = st.secrets["mysql"]
+@st.cache_data
+def load_data(filename):
+    return pd.read_csv(filename)
 
-    password = quote_plus(db["password"])
+def load_orders():
+    return load_data("Zippto_Final_Orders.csv")
 
-    connection_string = (
-        f"mysql+pymysql://{db['username']}:{password}"
-        f"@{db['host']}:{db['port']}/{db['database']}"
-    )
+def load_customers():
+    return load_data("customers.csv")
 
-    return create_engine(connection_string)
+def load_stores():
+    return load_data("stores.csv")
 
-def load_data(query):
-    engine = get_engine()
-    return pd.read_sql(query, engine)
+def load_riders():
+    return load_data("riders.csv")
+
+def load_experiment():
+    return load_data("experiment_assignment.csv")
+
+def load_rider_cost():
+    return load_data("cost_rider_by_hour.csv")
